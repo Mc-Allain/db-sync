@@ -1,0 +1,283 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>DB Sync</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">DB Sync</div>
+    <nav class="tabs" id="tabs">
+      <button data-view="browse" class="active">Browse &amp; export</button>
+      <button data-view="compare">Compare</button>
+      <button data-view="import">Import</button>
+      <button data-view="migrate">Migrate</button>
+    </nav>
+    <div class="conn">
+      <select id="connSelect" title="Database connection"></select>
+      <button id="connEditBtn" class="ghost" title="Edit connection">Edit</button>
+      <button id="connAddBtn" class="ghost">+ Connection</button>
+    </div>
+    <button id="queueToggle" class="primary">Export queue <span id="queueCount" class="pill">0</span></button>
+  </header>
+
+  <div class="layout">
+    <aside class="sidebar" data-mode="browse">
+      <input id="tableFilter" type="search" placeholder="Filter tables…">
+      <ul id="tableList" class="table-list"></ul>
+      <button id="refreshTables" class="ghost small">↻ Refresh tables</button>
+    </aside>
+
+    <main class="main" data-mode="browse">
+      <div id="emptyState" class="empty">
+        <h2>Pick a table</h2>
+        <p>Add a connection, choose a table, tick the rows you need, then add them to the export queue as INSERT, UPSERT, UPDATE or DELETE.</p>
+      </div>
+
+      <section id="tableView" hidden>
+        <div class="table-head">
+          <h2 id="tableTitle"></h2>
+          <span id="tableMeta" class="muted"></span>
+        </div>
+
+        <form id="filterForm" class="filters">
+          <label class="f-ids">Find by primary key
+            <input id="idsInput" placeholder="e.g. 1, 2, 15">
+          </label>
+          <label class="f-where">WHERE
+            <input id="whereInput" placeholder="status = 'active' AND created_at > '2026-01-01'" spellcheck="false">
+          </label>
+          <label class="f-size">Rows
+            <select id="pageSize"><option>25</option><option selected>50</option><option>100</option><option>250</option><option>500</option></select>
+          </label>
+          <button type="submit" class="primary">Apply</button>
+          <button type="button" id="clearFilter" class="ghost">Clear</button>
+        </form>
+
+        <div id="gridError" class="error" hidden></div>
+        <div class="grid-wrap"><table id="grid" class="grid"></table></div>
+
+        <div class="pager">
+          <button id="prevPage" class="ghost small">‹ Prev</button>
+          <span id="pageInfo" class="muted"></span>
+          <button id="nextPage" class="ghost small">Next ›</button>
+        </div>
+      </section>
+
+      <div id="selectionBar" class="selection-bar" hidden>
+        <span><strong id="selCount">0</strong> selected</span>
+        <button id="selClear" class="ghost small">Clear</button>
+        <span class="sep"></span>
+        <label>Action
+          <select id="actionSelect">
+            <option value="update">UPDATE</option>
+            <option value="insert">INSERT</option>
+            <option value="upsert">UPSERT (insert or update)</option>
+            <option value="insert_ignore">INSERT (skip if exists)</option>
+            <option value="delete">DELETE</option>
+          </select>
+        </label>
+        <button id="addToQueue" class="primary">Add to queue…</button>
+        <button id="exportNow" class="ghost">Export now…</button>
+      </div>
+    </main>
+
+    <main class="tool" data-mode="compare" hidden>
+      <section class="tool-view cmp-view">
+        <h2>Compare tables</h2>
+        <p class="muted">Rows are matched by primary key. <strong>A</strong> is the source of truth: the rows you tick become SQL that makes <strong>B</strong> match A (missing → INSERT, changed → UPDATE, extra → DELETE). Comparing only reads from both databases.</p>
+        <div class="tool-row cmp-pick">
+          <label>A (source) <select id="cmpA"></select></label>
+          <button id="cmpSwap" class="ghost" title="Swap A and B">⇄</button>
+          <label>B (target) <select id="cmpB"></select></label>
+          <label class="cmp-where">WHERE, optional, applied to both <input id="cmpWhere" spellcheck="false" placeholder="updated_at > '2026-10-01'"></label>
+        </div>
+        <label class="cmp-ignore">Ignore columns in all tables, comma-separated, <code>*</code> wildcards allowed
+          <input id="cmpIgnore" spellcheck="false" placeholder="updated_at, created_at, *_at">
+        </label>
+        <div class="tool-actions">
+          <button id="cmpAll" class="primary">Compare all tables</button>
+          <span id="cmpProgress" class="muted"></span>
+        </div>
+        <div id="cmpError" class="error" hidden></div>
+        <div class="cmp-layout">
+          <div class="cmp-side">
+            <input id="cmpFilter" type="search" placeholder="Filter tables…">
+            <label class="inline"><input type="checkbox" id="cmpOnlyDiff"> Only tables with differences</label>
+            <ul id="cmpTables" class="cmp-tables"></ul>
+          </div>
+          <div id="cmpDetail" class="cmp-detail"><p class="muted">Choose A and B, then pick a table or compare all.</p></div>
+        </div>
+      </section>
+    </main>
+
+    <main class="tool" data-mode="import" hidden>
+      <section class="tool-view">
+        <h2>Import SQL</h2>
+        <p class="muted">Only files exported by this tool can be imported. A dry run shows every row before and after, then rolls back. Nothing is written until you confirm.</p>
+        <div class="tool-row">
+          <label>Target connection <select id="impConn"></select></label>
+          <label>SQL file <input type="file" id="impFile" accept=".sql,text/plain"></label>
+        </div>
+        <textarea id="impSql" placeholder="…or paste the exported SQL here" spellcheck="false"></textarea>
+        <div class="tool-actions"><button id="impDry" class="primary">Dry run (preview)</button></div>
+        <div id="impError" class="error" hidden></div>
+        <div id="impResult" hidden>
+          <div id="impSummary" class="summary"></div>
+          <label class="inline"><input type="checkbox" id="impOnlyChanged" checked> Only show changed columns</label>
+          <div id="impList" class="imp-list"></div>
+          <div id="impConfirmBox" class="confirm-box">
+            <p>This writes to <strong id="impTarget"></strong> in one transaction. If any statement affects a different number of rows than in this preview, everything is rolled back.</p>
+            <div class="row">
+              <input id="impConfirm" placeholder="Type the connection name to confirm" spellcheck="false" autocomplete="off">
+              <button id="impExec" class="danger-solid" disabled>Execute</button>
+            </div>
+          </div>
+          <div id="impDone" class="success" hidden></div>
+        </div>
+      </section>
+    </main>
+
+    <main class="tool" data-mode="migrate" hidden>
+      <section class="tool-view">
+        <h2>Run migrations</h2>
+        <p class="muted">Runs your migrate command in a project folder, with the selected connection's URL put in an environment variable (e.g. <code>DATABASE_URL</code>). The variable overrides the folder's <code>.env</code> file for tools that use dotenv; tools that read their own config file may still use that.</p>
+        <div class="tool-row">
+          <label>Target connection <select id="migConn"></select></label>
+          <label>Env variable <input id="migEnv" value="DATABASE_URL" spellcheck="false"></label>
+        </div>
+        <label>Project folder
+          <div class="row"><input id="migCwd" placeholder="C:path	oyourproject" spellcheck="false"><button id="migBrowse" class="ghost">Browse…</button></div>
+        </label>
+        <label>Migrate command
+          <input id="migCmd" list="migCmdList" placeholder="npx drizzle-kit migrate" spellcheck="false">
+          <datalist id="migCmdList">
+            <option value="npx drizzle-kit migrate"></option>
+            <option value="npx prisma migrate deploy"></option>
+            <option value="npx knex migrate:latest"></option>
+            <option value="npx sequelize-cli db:migrate"></option>
+            <option value="npm run db:migrate"></option>
+          </datalist>
+        </label>
+        <div class="confirm-box">
+          <p>Runs <strong>against <span id="migTarget">—</span></strong>. Type the connection name to confirm.</p>
+          <div class="row">
+            <input id="migConfirm" placeholder="Type the connection name to confirm" spellcheck="false" autocomplete="off">
+            <button id="migRun" class="danger-solid" disabled>Run</button>
+            <button id="migStop" class="ghost" hidden>Stop</button>
+          </div>
+        </div>
+        <pre id="migOut" class="sql term" hidden></pre>
+      </section>
+    </main>
+
+    <aside id="queuePanel" class="queue" data-mode="browse" hidden>
+      <div class="queue-head">
+        <h3>Export queue</h3>
+        <button id="queueClose" class="ghost small" aria-label="Close">✕</button>
+      </div>
+      <ol id="queueList" class="queue-list"></ol>
+      <div class="queue-opts">
+        <label><input type="checkbox" id="optTx" checked> Wrap in transaction</label>
+        <label><input type="checkbox" id="optMulti"> Multi-row INSERT</label>
+        <label><input type="checkbox" id="optComments" checked> Comments</label>
+      </div>
+      <div class="queue-actions">
+        <button id="queueClear" class="ghost">Clear all</button>
+        <button id="queueGenerate" class="primary">Generate SQL</button>
+      </div>
+    </aside>
+  </div>
+
+  <!-- connection dialog -->
+  <dialog id="connDialog">
+    <form method="dialog" id="connForm">
+      <h3 id="connDialogTitle">Add connection</h3>
+      <label>Name <input id="connName" placeholder="Local dev"></label>
+      <label>Connection URL
+        <input id="connUrl" required spellcheck="false" placeholder="postgres://user:pass@localhost:5432/mydb">
+      </label>
+      <label class="inline"><input type="checkbox" id="connWrites"> Allow writes (needed to import into this connection or run migrations on it)</label>
+      <p class="hint">
+        PostgreSQL: <code>postgres://user:pass@host:5432/db</code><br>
+        MySQL / MariaDB: <code>mysql://user:pass@host:3306/db</code><br>
+        SQLite: <code>sqlite:C:/path/to/file.db</code><br>
+        Browsing is always read-only. They're saved in <code>data/connections.json</code> on this machine.
+      </p>
+      <div id="connError" class="error" hidden></div>
+      <div class="dialog-actions">
+        <button type="button" id="connDelete" class="danger ghost" hidden>Delete</button>
+        <span class="grow"></span>
+        <button type="button" value="cancel" class="ghost" data-close>Cancel</button>
+        <button type="submit" id="connSave" class="primary">Test &amp; save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- columns dialog -->
+  <dialog id="colsDialog">
+    <form method="dialog" id="colsForm">
+      <h3 id="colsTitle">Columns</h3>
+      <p id="colsHint" class="hint"></p>
+      <div class="cols-tools">
+        <button type="button" class="ghost small" data-cols="all">All</button>
+        <button type="button" class="ghost small" data-cols="none">None</button>
+      </div>
+      <div id="colsList" class="cols-list"></div>
+      <label class="target">Target table name (optional)
+        <input id="targetName" spellcheck="false" placeholder="leave empty to use the same name">
+      </label>
+      <div class="dialog-actions">
+        <span class="grow"></span>
+        <button type="button" class="ghost" data-close>Cancel</button>
+        <button type="submit" id="colsOk" class="primary">Add to queue</button>
+      </div>
+    </form>
+  </dialog>
+
+  <!-- sql preview dialog -->
+  <dialog id="sqlDialog" class="wide">
+    <div class="sql-head">
+      <h3>Generated SQL</h3>
+      <span id="sqlMeta" class="muted"></span>
+    </div>
+    <ul id="sqlWarnings" class="warnings"></ul>
+    <pre id="sqlOut" class="sql"></pre>
+    <div class="dialog-actions">
+      <label class="fname">File name <input id="fileName" spellcheck="false"></label>
+      <span class="grow"></span>
+      <button type="button" class="ghost" data-close>Close</button>
+      <button type="button" id="sqlCopy" class="ghost">Copy</button>
+      <button type="button" id="sqlDownload" class="primary">Download .sql</button>
+    </div>
+  </dialog>
+
+  <!-- cell viewer -->
+  <dialog id="cellDialog" class="wide">
+    <h3 id="cellTitle"></h3>
+    <pre id="cellOut" class="sql"></pre>
+    <div class="dialog-actions"><span class="grow"></span><button type="button" class="ghost" data-close>Close</button></div>
+  </dialog>
+
+  <dialog id="dirDialog" class="wide">
+    <h3>Choose project folder</h3>
+    <div class="row"><input id="dirPath" spellcheck="false"><button id="dirGo" class="ghost">Go</button></div>
+    <div class="row">
+      <button id="dirUp" class="ghost small">↑ Up</button>
+      <button id="dirHome" class="ghost small">Home</button>
+      <button id="dirDrives" class="ghost small">Drives</button>
+      <span id="dirHints" class="muted"></span>
+    </div>
+    <ul id="dirList" class="dir-list"></ul>
+    <div class="dialog-actions"><span class="grow"></span>
+      <button type="button" class="ghost" data-close>Cancel</button>
+      <button type="button" id="dirUse" class="primary">Use this folder</button>
+    </div>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js" type="module"></script>
+</body>
+</html>
