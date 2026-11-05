@@ -558,6 +558,7 @@ function setView(view) {
   });
   $('queueToggle').hidden = view !== 'browse';
   store.set('view', view);
+  if (view === 'backup') loadBackups();
 }
 $('tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-view]'); if (b) setView(b.dataset.view); });
 
@@ -573,6 +574,7 @@ function fillToolConnSelects() {
   importInvalidate();
   migUpdate();
   fillCompareSelects();
+  fillBackupSelects();
 }
 const connById = (id) => state.conns.find((c) => c.id === id);
 
@@ -1109,6 +1111,217 @@ function cmpOps() {
   if (del.length) ops.push({ ...base, connId: b, action: 'delete', keys: del.map(key), columns: [] });
   return ops;
 }
+
+// ------------------------------------------------------------ backup & restore
+const bk = { list: [], restoring: null, preview: null, busy: false };
+
+function fillBackupSelects() {
+  const keep = $('bkConn').value || store.get('bkConn', '');
+  $('bkConn').innerHTML = '<option value="">Choose…</option>' + state.conns.map((c) =>
+    `<option value="${esc(c.id)}">${esc(c.name)} · ${esc(c.dialect)}</option>`).join('');
+  $('bkConn').value = state.conns.some((c) => c.id === keep) ? keep : '';
+  const keepR = $('rsConn').value;
+  $('rsConn').innerHTML = '<option value="">Choose…</option>' + state.conns.map((c) =>
+    `<option value="${esc(c.id)}" ${c.allowWrites ? '' : 'disabled'}>${esc(c.name)} · ${esc(c.dialect)}${c.allowWrites ? '' : ' (read-only, enable “Allow writes”)'}</option>`).join('');
+  $('rsConn').value = state.conns.some((c) => c.id === keepR && c.allowWrites) ? keepR : '';
+}
+$('bkConn').addEventListener('change', () => store.set('bkConn', $('bkConn').value));
+['bkMode', 'bkClean', 'bkSchemas'].forEach((id) => {
+  const el = $(id);
+  const saved = store.get(id, null);
+  if (saved !== null) { if (el.type === 'checkbox') el.checked = saved; else el.value = saved; }
+  el.addEventListener('change', () => store.set(id, el.type === 'checkbox' ? el.checked : el.value));
+});
+
+const fmtSize = (b) => (b >= 1048576 ? `${(b / 1048576).toFixed(1)} MB` : b >= 1024 ? `${(b / 1024).toFixed(0)} KB` : `${b} B`);
+const fmtDate = (iso) => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString(); };
+const MODE_LABEL = { full: 'schema + data', schema: 'schema only', data: 'data only' };
+
+async function loadBackups() {
+  try {
+    const tools = await api('/api/backup/tools');
+    $('bkFolder').textContent = tools.folder;
+    const t = (n) => (tools[n] ? `<span title="${esc(tools[n])}">${n} ✓</span>` : `<span class="muted">${n} not found</span>`);
+    $('bkTools').innerHTML = `Backups and restores are built in for PostgreSQL, MySQL and SQLite: nothing else to install. Optional, only for restoring files made by pg_dump / mysqldump: ${t('psql')} ${t('mysql')}`;
+    bk.list = await api('/api/backup/list');
+  } catch (err) { toast(err.message); return; }
+  renderBackups();
+}
+
+function renderBackups() {
+  if (!bk.list.length) {
+    $('bkList').innerHTML = '<tbody><tr><td class="muted">No backups yet.</td></tr></tbody>';
+    return;
+  }
+  $('bkList').innerHTML = `<thead><tr><th>File</th><th>Source</th><th>Type</th><th>Contents</th><th>Size</th><th>Created</th><th></th></tr></thead><tbody>${
+    bk.list.map((f, i) => `<tr>
+      <td title="${esc(f.name)}">${esc(f.name)}</td>
+      <td>${esc(f.info?.source || '—')}</td>
+      <td>${esc(f.dialect || 'unknown')}</td>
+      <td>${esc(f.info ? MODE_LABEL[f.info.mode] + (f.info.clean ? ' + drops' : '') : '—')}</td>
+      <td>${fmtSize(f.size)}</td>
+      <td>${esc(fmtDate(f.info?.created || f.modified))}</td>
+      <td class="bk-actions">
+        <button class="ghost small" data-bk="download" data-i="${i}">Download</button>
+        <button class="ghost small" data-bk="restore" data-i="${i}">Restore…</button>
+        <button class="ghost small danger" data-bk="delete" data-i="${i}">Delete</button>
+      </td></tr>`).join('')}</tbody>`;
+}
+
+// Runs a streaming job; returns { result } or { error }.
+async function streamJob(url, body, out) {
+  out.hidden = false;
+  out.textContent = '';
+  const res = await fetch(url, { method: 'POST', headers: apiHeaders(true), body: JSON.stringify(body) });
+  if (!res.ok) {
+    const e = await res.json().catch(() => ({}));
+    out.textContent = e.error || `HTTP ${res.status}`;
+    return { error: e.error || `HTTP ${res.status}` };
+  }
+  const reader = res.body.getReader();
+  const dec = new TextDecoder();
+  let text = '';
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    text += dec.decode(value, { stream: true });
+    out.textContent = text.replace(/\n@@(RESULT|ERROR) .*\n?$/, '');
+    out.scrollTop = out.scrollHeight;
+  }
+  const m = text.match(/@@RESULT (.*)\s*$/);
+  if (m) return { result: JSON.parse(m[1]) };
+  const e = text.match(/@@ERROR (.*)\s*$/);
+  const error = e ? e[1] : 'The job ended unexpectedly.';
+  out.textContent += `\nFAILED: ${error}`;
+  return { error };
+}
+
+$('bkRun').addEventListener('click', async () => {
+  const connId = $('bkConn').value;
+  if (!connId) { toast('Choose a connection to back up'); return; }
+  if (bk.busy) return;
+  bk.busy = true;
+  $('bkRun').disabled = true; $('bkRun').textContent = 'Backing up…';
+  const r = await streamJob('/api/backup/run', { connId, mode: $('bkMode').value, clean: $('bkClean').checked, schemas: $('bkSchemas').value }, $('bkLog'));
+  bk.busy = false;
+  $('bkRun').disabled = false; $('bkRun').textContent = 'Back up now';
+  if (r.result) toast(`Backup saved: ${r.result.name}`);
+  loadBackups();
+});
+
+$('bkUpload').addEventListener('change', async () => {
+  const f = $('bkUpload').files[0];
+  if (!f) return;
+  try {
+    const res = await fetch('/api/backup/upload?' + new URLSearchParams({ name: f.name }), { method: 'POST', headers: { 'x-dbx-token': TOKEN }, body: f });
+    const j = await res.json();
+    if (!res.ok) throw new Error(j.error);
+    toast(`Uploaded as ${j.name}`);
+    $('bkUpload').value = '';
+    await loadBackups();
+    const i = bk.list.findIndex((x) => x.name === j.name);
+    if (i >= 0) openRestore(bk.list[i]);
+  } catch (err) { toast(err.message); }
+});
+
+$('bkList').addEventListener('click', async (e) => {
+  const b = e.target.closest('button[data-bk]');
+  if (!b) return;
+  const f = bk.list[Number(b.dataset.i)];
+  if (b.dataset.bk === 'download') {
+    const res = await fetch('/api/backup/download?' + new URLSearchParams({ name: f.name }), { headers: { 'x-dbx-token': TOKEN } });
+    if (!res.ok) { toast('Download failed'); return; }
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(await res.blob());
+    a.download = f.name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+  } else if (b.dataset.bk === 'delete') {
+    if (!confirm(`Delete the backup file ${f.name}? This can't be undone.`)) return;
+    try { await api('/api/backup/delete', { method: 'POST', body: { name: f.name } }); } catch (err) { toast(err.message); }
+    if (bk.restoring?.name === f.name) closeRestore();
+    loadBackups();
+  } else {
+    openRestore(f);
+  }
+});
+
+function openRestore(f) {
+  bk.restoring = f;
+  bk.preview = null;
+  $('rsBox').hidden = false;
+  $('rsName').textContent = f.name;
+  $('rsLog').hidden = true;
+  $('rsResult').innerHTML = '';
+  $('rsConfirm').value = '';
+  rsUpdate();
+  rsPreview();
+  $('rsBox').scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+function closeRestore() { bk.restoring = null; $('rsBox').hidden = true; }
+$('rsCancel').addEventListener('click', closeRestore);
+
+function rsUpdate() {
+  const c = connById($('rsConn').value);
+  $('rsRun').disabled = bk.busy || !bk.preview || !c || $('rsConfirm').value.trim() !== c.name;
+}
+$('rsConfirm').addEventListener('input', rsUpdate);
+$('rsConn').addEventListener('change', () => { $('rsConfirm').value = ''; rsPreview(); });
+
+async function rsPreview() {
+  bk.preview = null;
+  rsUpdate();
+  const connId = $('rsConn').value;
+  const f = bk.restoring;
+  if (!f) return;
+  const info = f.info
+    ? `From <strong>${esc(f.info.source)}</strong> (${esc(f.info.dialect)}) · ${esc(MODE_LABEL[f.info.mode])}${f.info.clean ? ' · drops and recreates objects' : ''} · made ${esc(fmtDate(f.info.created))} with ${esc(f.info.tool)}`
+    : `Not made by this tool${f.dialect ? ` · looks like a ${esc(f.dialect)} dump` : ''}.`;
+  if (!connId) { $('rsPreview').innerHTML = `<p class="muted">${info}</p><p class="muted">Choose the target connection.</p>`; return; }
+  $('rsPreview').innerHTML = `<p class="muted">${info}</p><p class="muted">Reading the target…</p>`;
+  try {
+    const p = await api('/api/restore/preview', { method: 'POST', body: { connId, name: f.name } });
+    bk.preview = p;
+    const tables = Object.entries(p.counts);
+    $('rsPreview').innerHTML = `<p class="muted">${info}</p>
+      ${p.warnings.length ? `<ul class="warnings">${p.warnings.map((w) => `<li>${esc(w)}</li>`).join('')}</ul>` : ''}
+      <p>Target <strong>${esc(p.target)}</strong> currently has ${tables.length} table(s)${tables.length ? ':' : '.'}</p>
+      ${tables.length ? `<div class="tbl-wrap rs-counts"><table class="diff"><thead><tr><th>Table</th><th>Rows now</th></tr></thead><tbody>${
+        tables.map(([t, n]) => `<tr><td>${esc(t)}</td><td>${n === null ? '?' : n.toLocaleString()}</td></tr>`).join('')}</tbody></table></div>` : ''}`;
+  } catch (err) {
+    $('rsPreview').innerHTML = `<p class="muted">${info}</p><div class="error">${esc(err.message)}</div>`;
+  }
+  rsUpdate();
+}
+
+$('rsRun').addEventListener('click', async () => {
+  const f = bk.restoring;
+  if (!f || bk.busy) return;
+  bk.busy = true;
+  $('rsRun').textContent = 'Restoring…';
+  rsUpdate();
+  $('rsResult').innerHTML = '';
+  const r = await streamJob('/api/restore/run', { connId: $('rsConn').value, name: f.name, confirm: $('rsConfirm').value, safetyBackup: $('rsSafety').checked }, $('rsLog'));
+  bk.busy = false;
+  $('rsRun').textContent = 'Restore';
+  $('rsConfirm').value = '';
+  rsUpdate();
+  if (r.result) {
+    const { before, after, safety } = r.result;
+    const names = [...new Set([...Object.keys(before), ...Object.keys(after)])].sort();
+    const fmt = (n) => (n === undefined ? '—' : n === null ? '?' : n.toLocaleString());
+    $('rsResult').innerHTML = `<div class="success">Restore finished.${safety ? ` The target's previous state was saved as <strong>${esc(safety)}</strong>.` : ''}</div>
+      <div class="tbl-wrap rs-counts"><table class="diff"><thead><tr><th>Table</th><th>Rows before</th><th>Rows after</th></tr></thead><tbody>${
+        names.map((t) => {
+          const b = before[t], a = after[t];
+          const cls = b === undefined ? 'new' : a === undefined ? 'gone' : '';
+          return `<tr class="${cls}"><td>${esc(t)}</td><td>${fmt(b)}</td><td class="${b !== a && b !== undefined && a !== undefined ? 'chg' : ''}">${fmt(a)}</td></tr>`;
+        }).join('')}</tbody></table></div>`;
+  } else {
+    $('rsResult').innerHTML = `<div class="error">Restore failed: ${esc(r.error)}${connById($('rsConn').value)?.dialect === 'mysql' ? '' : ' Nothing was changed in the target.'}</div>`;
+  }
+  loadBackups();
+});
 
 // ------------------------------------------------------------ boot
 setView(store.get('view', 'browse'));

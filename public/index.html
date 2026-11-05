@@ -14,6 +14,7 @@
       <button data-view="compare">Compare</button>
       <button data-view="import">Import</button>
       <button data-view="migrate">Migrate</button>
+      <button data-view="backup">Backup &amp; restore</button>
     </nav>
     <div class="conn">
       <select id="connSelect" title="Database connection"></select>
@@ -170,6 +171,50 @@
           </div>
         </div>
         <pre id="migOut" class="sql term" hidden></pre>
+      </section>
+    </main>
+
+    <main class="tool" data-mode="backup" hidden>
+      <section class="tool-view">
+        <h2>Backup &amp; restore</h2>
+        <p class="muted">Whole-database backups as <code>.sql</code> files, saved in <code id="bkFolder"></code>.</p>
+        <p id="bkTools" class="muted bk-tools"></p>
+
+        <h3>Back up</h3>
+        <div class="tool-row">
+          <label>Connection <select id="bkConn"></select></label>
+          <label>Contents
+            <select id="bkMode">
+              <option value="full">Schema + data</option>
+              <option value="schema">Schema only</option>
+              <option value="data">Data only</option>
+            </select>
+          </label>
+        </div>
+        <label>Schemas, Postgres only, optional (default: all)
+          <input id="bkSchemas" spellcheck="false" placeholder="public, app">
+        </label>
+        <label class="inline"><input type="checkbox" id="bkClean"> Drop existing objects first when restoring (adds <code>DROP … IF EXISTS</code>, so the file can restore over an existing database)</label>
+        <div class="tool-actions"><button id="bkRun" class="primary">Back up now</button></div>
+        <pre id="bkLog" class="sql term" hidden></pre>
+
+        <h3>Backups</h3>
+        <label class="inline bk-upload">Upload a .sql file to restore: <input type="file" id="bkUpload" accept=".sql,text/plain"></label>
+        <div class="tbl-wrap bk-list"><table class="diff" id="bkList"></table></div>
+
+        <div id="rsBox" class="confirm-box" hidden>
+          <h3>Restore <span id="rsName" class="mono"></span></h3>
+          <label>Target connection <select id="rsConn"></select></label>
+          <div id="rsPreview"></div>
+          <label class="inline"><input type="checkbox" id="rsSafety" checked> Back up the target first (recommended: lets you undo the restore)</label>
+          <div class="row">
+            <input id="rsConfirm" placeholder="Type the connection name to confirm" spellcheck="false" autocomplete="off">
+            <button id="rsRun" class="danger-solid" disabled>Restore</button>
+            <button id="rsCancel" class="ghost">Cancel</button>
+          </div>
+          <pre id="rsLog" class="sql term" hidden></pre>
+          <div id="rsResult"></div>
+        </div>
       </section>
     </main>
 

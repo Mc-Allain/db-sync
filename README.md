@@ -82,6 +82,35 @@ How it stays safe:
 3. The connection URL is passed in an environment variable (default `DATABASE_URL`, changeable). It overrides the folder's `.env` for tools that use dotenv; a tool that reads the URL from its own config file may still use that, so check your config.
 4. Type the connection name → **Run**. Output streams live; **Stop** kills the command (a migration stopped halfway can leave the DB partly migrated).
 
+## Backup & restore
+
+Whole-database backups as `.sql` files. **Fully built in**: no PostgreSQL or MySQL software needs to be installed.
+
+**Back up:** pick a connection and what to include (schema + data, schema only, data only).
+- Tick **Drop existing objects first** to make a file that can restore over an existing database. Without it, the file is meant for an empty database.
+- Postgres only: optionally limit the backup to some schemas, e.g. `public, app`.
+- Files are saved in the `backups/` folder (git-ignored), where you can download, restore or delete them. You can also upload a `.sql` file.
+
+**Restore:** choose a backup, then a write-enabled target.
+- You see the target's current tables and row counts first.
+- Type the connection name to confirm. By default the target is backed up first, so a restore can be undone.
+- Afterwards you get row counts per table, before and after.
+- Postgres and SQLite restores run as one transaction: any error undoes everything. MySQL can't undo table changes, so a failed MySQL restore can be partial; use the safety backup to recover.
+
+**What a backup contains:**
+
+| | PostgreSQL | MySQL | SQLite |
+|---|---|---|---|
+| Tables, columns, defaults, keys, constraints, indexes | ✓ | ✓ | ✓ |
+| Data (one consistent snapshot on Postgres) | ✓ | ✓ | ✓ |
+| Views | ✓ (+ materialized views) | ✓ | ✓ |
+| Sequences with their current values, identity and generated columns | ✓ | ✓ (AUTO_INCREMENT) | ✓ |
+| Functions/procedures and triggers | ✓ | ✓ | ✓ (triggers) |
+| Schemas, extensions, enums, domains, composite types, partitions, row-level security policies, comments | ✓ | n/a | n/a |
+| Owners, GRANTs, roles | not included (like `pg_dump --no-owner --no-privileges`) | not included | n/a |
+
+Files made by other tools (`pg_dump`, `mysqldump`) can be restored too, but that needs `psql` / `mysql` installed (found automatically, or set `DBX_PG_BIN` / `DBX_MYSQL_BIN`). Restoring to an older server version than the backup came from can fail on newer syntax.
+
 ## Security
 
 - Listens on `127.0.0.1` only, and every API call needs a token embedded in the page, so other websites open in your browser can't call it (it can write to databases and run commands).

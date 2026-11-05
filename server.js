@@ -12,6 +12,8 @@ import { createAdapter, detectDialect, openWriter } from './lib/drivers.js';
 import { generate, beginStmt, ACTIONS } from './lib/sqlgen.js';
 import { parseFile, runStatements } from './lib/importer.js';
 import { compareTable } from './lib/compare.js';
+import { backup, restore, readHeader, tableCounts, toolStatus } from './lib/backup.js';
+import { pipeline } from 'node:stream/promises';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 4747;
@@ -63,6 +65,35 @@ function dropConn(id) {
 
 // ------------------------------------------------------------ write access
 const jobs = new Map(); // running migrate commands: id -> child process
+
+// ------------------------------------------------------------ backups folder
+const BACKUP_DIR = process.env.DBX_BACKUP_DIR ? path.resolve(process.env.DBX_BACKUP_DIR) : path.join(ROOT, 'backups');
+
+function backupPath(name) {
+  if (!/^[\w.-]+\.sql$/.test(name || '')) throw httpError(400, 'Invalid backup name');
+  const full = path.join(BACKUP_DIR, name);
+  if (!fs.existsSync(full)) throw httpError(404, 'Backup not found');
+  return full;
+}
+function backupName(connName, mode) {
+  const d = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}`;
+  return `${connName.replace(/[^\w.-]+/g, '_')}_${stamp}${mode === 'full' ? '' : '_' + mode}.sql`;
+}
+
+// Streams a long job's log as plain text; the last line is "@@RESULT {json}" or "@@ERROR message".
+async function streamJob(res, fn) {
+  fs.mkdirSync(BACKUP_DIR, { recursive: true });
+  res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' });
+  const log = (t) => res.write(t);
+  try {
+    const result = await fn(log);
+    res.end(`\n@@RESULT ${JSON.stringify(result)}\n`);
+  } catch (err) {
+    res.end(`\n@@ERROR ${String(err.message || err).replace(/\n/g, ' ')}\n`);
+  }
+}
 
 function writableConn(id) {
   const cfg = loadConns().find((c) => c.id === id);
@@ -273,6 +304,98 @@ async function handle(req, res) {
     } finally {
       await writer.close();
     }
+  }
+
+  // ---------------------------------------------------------- backup & restore
+  if (p === '/api/backup/tools') return send(res, 200, { ...toolStatus(), folder: BACKUP_DIR });
+
+  if (p === '/api/backup/list') {
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    const files = fs.readdirSync(BACKUP_DIR).filter((f) => f.endsWith('.sql')).map((name) => {
+      const full = path.join(BACKUP_DIR, name);
+      const st = fs.statSync(full);
+      const h = readHeader(full);
+      return { name, size: st.size, modified: st.mtime.toISOString(), info: h.info, dialect: h.detected };
+    }).sort((a, b) => b.modified.localeCompare(a.modified));
+    return send(res, 200, files);
+  }
+
+  if (p === '/api/backup/download') {
+    const full = backupPath(q.get('name'));
+    res.writeHead(200, {
+      'content-type': 'application/sql; charset=utf-8',
+      'content-disposition': `attachment; filename="${path.basename(full)}"`,
+      'content-length': fs.statSync(full).size,
+    });
+    fs.createReadStream(full).pipe(res);
+    return;
+  }
+
+  if (p === '/api/backup/delete' && req.method === 'POST') {
+    const { name } = await readBody(req);
+    fs.rmSync(backupPath(name));
+    return send(res, 200, { ok: true });
+  }
+
+  if (p === '/api/backup/upload' && req.method === 'POST') {
+    const base = String(q.get('name') || 'upload.sql').replace(/[^\w.-]+/g, '_').replace(/\.sql$/i, '');
+    let name = `uploaded_${base}.sql`;
+    for (let i = 2; fs.existsSync(path.join(BACKUP_DIR, name)); i++) name = `uploaded_${base}_${i}.sql`;
+    fs.mkdirSync(BACKUP_DIR, { recursive: true });
+    await pipeline(req, fs.createWriteStream(path.join(BACKUP_DIR, name)));
+    return send(res, 200, { name });
+  }
+
+  if (p === '/api/backup/run' && req.method === 'POST') {
+    const { connId, mode = 'full', clean = false, schemas = '' } = await readBody(req);
+    const schemaList = String(schemas).split(',').map((x) => x.trim()).filter(Boolean);
+    const cfg = loadConns().find((c) => c.id === connId);
+    if (!cfg) throw httpError(404, 'Connection not found');
+    if (!['full', 'schema', 'data'].includes(mode)) throw httpError(400, 'Invalid mode');
+    return streamJob(res, async (log) => {
+      const name = backupName(cfg.name, mode);
+      log(`Backing up ${cfg.name} (${cfg.dialect}, ${mode}) to ${name}\n`);
+      const r = await backup(cfg, { mode, clean, schemas: cfg.dialect === 'postgres' ? schemaList : [], file: path.join(BACKUP_DIR, name), log });
+      log(`Done: ${(r.bytes / 1024 / 1024).toFixed(2)} MB written with ${r.tool}.\n`);
+      return { name, ...r };
+    });
+  }
+
+  if (p === '/api/restore/preview' && req.method === 'POST') {
+    const { connId, name } = await readBody(req);
+    const cfg = writableConn(connId);
+    const h = readHeader(backupPath(name));
+    const warnings = [];
+    if (h.detected && h.detected !== cfg.dialect) throw httpError(400, `This backup is from a ${h.detected} database, but "${cfg.name}" is ${cfg.dialect}.`);
+    if (!h.detected) warnings.push("Couldn't tell which database type this file is for. Make sure it matches the target.");
+    if (h.info && h.info.mode !== 'data' && !h.info.clean) warnings.push('This backup has no DROP statements. If the tables already exist in the target, the restore will fail on them (Postgres and SQLite then change nothing). Restore into an empty database, or make a backup with "Drop existing objects first".');
+    if (h.info?.clean) warnings.push('This backup DROPS and recreates every object it contains. Existing data in those tables will be replaced.');
+    if (h.info?.mode === 'data') warnings.push('Data-only backup: rows are added to the existing tables. Rows with keys that already exist will make it fail.');
+    if (h.foreignTool && !toolStatus()[h.foreignTool === 'pg_dump' ? 'psql' : 'mysql']) warnings.push(`This file was made by ${h.foreignTool}, not DB Sync. Restoring it needs ${h.foreignTool === 'pg_dump' ? 'psql' : 'the mysql client'}, which isn't installed${h.foreignTool === 'mysqldump' ? ' (files without stored routines can still be run directly)' : ''}.`);
+    if (cfg.dialect === 'mysql') warnings.push("MySQL can't roll back table changes. If the restore fails halfway, use the safety backup to recover.");
+    return send(res, 200, { info: h.info, dialect: h.detected, target: cfg.name, counts: await tableCounts(cfg), warnings });
+  }
+
+  if (p === '/api/restore/run' && req.method === 'POST') {
+    const { connId, name, confirm, safetyBackup = true } = await readBody(req);
+    const cfg = writableConn(connId);
+    requireConfirm(cfg, confirm);
+    const file = backupPath(name);
+    const h = readHeader(file);
+    if (h.detected && h.detected !== cfg.dialect) throw httpError(400, `This backup is from a ${h.detected} database, but "${cfg.name}" is ${cfg.dialect}.`);
+    return streamJob(res, async (log) => {
+      const before = await tableCounts(cfg);
+      let safety = null;
+      if (safetyBackup) {
+        safety = backupName(cfg.name, 'pre-restore');
+        log(`Safety backup of ${cfg.name} first: ${safety}\n`);
+        await backup(cfg, { mode: 'full', clean: true, file: path.join(BACKUP_DIR, safety), log });
+      }
+      log(`\nRestoring ${name} into ${cfg.name}…\n`);
+      await restore(cfg, { file, log });
+      log('Restore finished.\n');
+      return { before, after: await tableCounts(cfg), safety };
+    });
   }
 
   // ---------------------------------------------------------- folder browser (for migrations)

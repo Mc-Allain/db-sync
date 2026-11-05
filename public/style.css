@@ -346,3 +346,13 @@ pre.term { min-height: 120px; max-height: 50vh; white-space: pre-wrap; word-brea
 .cmp-bar { position: sticky; bottom: 0; display: flex; gap: 10px; align-items: center; flex-wrap: wrap; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); box-shadow: 0 -4px 14px rgba(0,0,0,.08); }
 .cmp-bar .grow { flex: 1; }
 @media (max-width: 900px) { .cmp-layout { grid-template-columns: 1fr; } .cmp-side { position: static; } }
+
+/* ---------- backup & restore ---------- */
+.tool-view h3 { margin-top: 8px; }
+.bk-tools span { margin-right: 4px; }
+.bk-list { max-height: 380px; overflow: auto; border: 1px solid var(--border); border-radius: 10px; background: var(--panel); }
+.bk-list .diff td { font-family: inherit; }
+.bk-actions { display: flex; gap: 4px; }
+.rs-counts { max-height: 280px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+#rsBox h3 { margin: 0; }
+.mono { font-family: ui-monospace, Consolas, monospace; }
