@@ -42,6 +42,7 @@
         <div class="table-head">
           <h2 id="tableTitle"></h2>
           <span id="tableMeta" class="muted"></span>
+          <label class="inline rel-toggle"><input type="checkbox" id="relAuto" checked> Show related rows when I select a row</label>
         </div>
 
         <form id="filterForm" class="filters">
@@ -370,6 +371,15 @@
       </div>
     </section>
   </dialog>
+
+  <aside id="relPanel" class="rel-panel" hidden>
+    <header class="rel-head">
+      <div><strong>Related rows</strong> <span id="relConn" class="muted"></span></div>
+      <button id="relClose" class="ghost small" aria-label="Close">✕</button>
+    </header>
+    <nav id="relCrumbs" class="rel-crumbs"></nav>
+    <div id="relBody" class="rel-body"></div>
+  </aside>
 
   <div id="toast" class="toast" hidden></div>
   <script src="app.js" type="module"></script>

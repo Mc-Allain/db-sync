@@ -334,6 +334,10 @@ $('grid').addEventListener('click', (e) => {
   }
   state.lastClicked = i;
   renderGrid();
+  if (!e.shiftKey && $('relAuto').checked && selection().has(keyStr(keyObj(state.rows[i], state.meta)))) {
+    openRelated({ connId: state.connId, table: state.table, row: state.rows[i] });
+    markRelActive($('grid').querySelector(`tr[data-i="${i}"]`));
+  }
 });
 
 $('grid').addEventListener('dblclick', (e) => {
@@ -670,6 +674,7 @@ function renderImport(r) {
 
   const t = { inserted: 0, updated: 0, unchanged: 0, deleted: 0, flags: 0 };
   const onlyChanged = $('impOnlyChanged').checked;
+  imp.relRows = [];
 
   $('impList').innerHTML = r.results.map((s) => {
     const kc = s.keyColumns;
@@ -681,8 +686,9 @@ function renderImport(r) {
     const pairs = keys.map((k) => {
       const b = before.get(k), a = after.get(k);
       const changed = b && a ? cols.filter((c) => valKey(b[c]) !== valKey(a[c])) : [];
-      const kind = b && a ? (changed.length ? 'update' : 'same') : a ? 'new' : 'gone';
-      t[{ update: 'updated', same: 'unchanged', new: 'inserted', gone: 'deleted' }[kind]]++;
+      // a failed statement has no "after": show the row as it is now, not as deleted
+      const kind = s.error ? 'failed' : b && a ? (changed.length ? 'update' : 'same') : a ? 'new' : 'gone';
+      if (kind !== 'failed') t[{ update: 'updated', same: 'unchanged', new: 'inserted', gone: 'deleted' }[kind]]++;
       return { b, a, changed, kind };
     });
     t.flags += s.flags.length;
@@ -692,12 +698,13 @@ function renderImport(r) {
       ? cols.filter((c) => kc.includes(c) || anyChanged.has(c))
       : cols;
 
-    const tr = (cls, label, row, changed = []) => `<tr class="${cls}"><td class="lbl">${label}</td>${showCols.map((c) => {
+    const tr = (cls, label, row, changed = []) => `<tr class="${cls}" data-rel="${imp.relRows.push({ table: relTableId(s.table, r.dialect), row }) - 1}" title="Click to show related rows"><td class="lbl">${label}</td>${showCols.map((c) => {
       const h = diffCell(row[c]);
       return `<td class="${h.cls} ${changed.includes(c) ? 'chg' : ''}" title="${esc(valKey(row[c]) ?? 'NULL')}">${h.html}</td>`;
     }).join('')}</tr>`;
 
     const body = pairs.map((p) => {
+      if (p.kind === 'failed') return tr('same', 'NOW', p.b || p.a);
       if (p.kind === 'new') return tr('new', 'NEW', p.a);
       if (p.kind === 'gone') return tr('gone', 'DELETE', p.b);
       if (p.kind === 'same') return tr('same', 'NO CHANGE', p.a);
@@ -1027,14 +1034,14 @@ function renderCmpDetail() {
     const cols = [...new Set(r.changed.flatMap((x) => x.cols))];
     const head = `<tr><th class="chk"></th><th></th>${[...kc, ...cols].map((x) => `<th>${esc(x)}</th>`).join('')}</tr>`;
     const body = r.changed.map((x, i) =>
-      `<tr class="pair-a">${chk('changed', i, 2)}<td class="lbl">A</td>${kc.map((k) => cmpCell(x.a[k])).join('')}${cols.map((col) => cmpCell(x.a[col], x.cols.includes(col))).join('')}</tr>`
-      + `<tr class="after"><td class="lbl">B</td>${kc.map((k) => cmpCell(x.b[k])).join('')}${cols.map((col) => cmpCell(x.b[col], x.cols.includes(col))).join('')}</tr>`).join('');
+      `<tr class="pair-a" data-rel="changed:${i}:a">${chk('changed', i, 2)}<td class="lbl">A</td>${kc.map((k) => cmpCell(x.a[k])).join('')}${cols.map((col) => cmpCell(x.a[col], x.cols.includes(col))).join('')}</tr>`
+      + `<tr class="after" data-rel="changed:${i}:b"><td class="lbl">B</td>${kc.map((k) => cmpCell(x.b[k])).join('')}${cols.map((col) => cmpCell(x.b[col], x.cols.includes(col))).join('')}</tr>`).join('');
     html += sec('changed', 'Changed', "→ UPDATE B with A's values (changed columns only)", head, body, c.changed);
   }
   const plain = (key, rows, label, hint, cls, count) => {
     const cols = r.allColumns || r.columns;
     const head = `<tr><th class="chk"></th>${cols.map((x) => `<th>${esc(x)}</th>`).join('')}</tr>`;
-    const body = rows.map((row, i) => `<tr class="${cls}">${chk(key, i)}${cols.map((col) => cmpCell(row[col])).join('')}</tr>`).join('');
+    const body = rows.map((row, i) => `<tr class="${cls}" data-rel="${key}:${i}">${chk(key, i)}${cols.map((col) => cmpCell(row[col])).join('')}</tr>`).join('');
     return sec(key, label, hint, head, body, count);
   };
   if (r.onlyA.length) html += plain('onlyA', r.onlyA, 'Only in A (missing in B)', '→ INSERT into B', 'new', c.onlyA);
@@ -1489,6 +1496,152 @@ $('cioImpBtn').addEventListener('click', async () => {
     $('cioImpError').textContent = err.message;
     $('cioImpError').hidden = false;
   }
+});
+
+// ------------------------------------------------------------ related rows (foreign keys)
+// A panel on the right showing, for one row:
+//   ↑ the rows it points to (through its foreign keys)
+//   ↓ the rows that point to it (other tables' foreign keys referencing it)
+// Clicking a related row drills into that row; the breadcrumbs go back.
+const rel = { stack: [], seq: 0 };
+
+const relVal = (v) => (v === null || v === undefined ? 'NULL' : typeof v === 'object' ? (v.$bin !== undefined ? `<${v.$len} bytes>` : JSON.stringify(v)) : String(v));
+function relRowLabel(name, pk, row) {
+  if (!pk || !pk.length) return name;
+  const v = pk.map((c) => relVal(row[c])).join(', ');
+  return `${name} ${pk.length > 1 ? `(${v})` : `#${v}`}`;
+}
+
+// Table reference as written in SQL ("app"."users", `users`, users) -> table id used by the API.
+function relTableId(ref, dialect) {
+  const parts = [...String(ref).matchAll(/"((?:[^"]|"")*)"|`((?:[^`]|``)*)`|([^."`\s]+)/g)]
+    .map((m) => (m[1] !== undefined ? m[1].replace(/""/g, '"') : m[2] !== undefined ? m[2].replace(/``/g, '`') : m[3]));
+  if (dialect === 'postgres') return parts.length === 1 ? `public.${parts[0]}` : parts.slice(-2).join('.');
+  return parts[parts.length - 1];
+}
+
+/** Opens the panel for a row. reset=false drills deeper (adds a breadcrumb). */
+function openRelated({ connId, table, row, reset = true }) {
+  if (!connId || !table || !row) return;
+  if (reset) rel.stack = [];
+  rel.stack.push({ connId, table, row, data: null });
+  $('relPanel').hidden = false;
+  renderRelated();
+}
+$('relClose').addEventListener('click', () => { $('relPanel').hidden = true; rel.stack = []; markRelActive(null); });
+
+async function renderRelated() {
+  const top = rel.stack[rel.stack.length - 1];
+  if (!top) return;
+  const seq = ++rel.seq;
+  const conn = connById(top.connId);
+  $('relConn').textContent = conn ? `${conn.name} · ${conn.dialect}` : '';
+  renderRelCrumbs();
+  if (!top.data) {
+    $('relBody').innerHTML = '<p class="muted">Looking up foreign keys…</p>';
+    try {
+      top.data = await api(`/api/c/${encodeURIComponent(top.connId)}/related`, { method: 'POST', body: { table: top.table, row: top.row } });
+    } catch (err) {
+      if (seq === rel.seq) $('relBody').innerHTML = `<div class="error">${esc(err.message)}</div>`;
+      return;
+    }
+    if (seq !== rel.seq) return; // a newer row was picked meanwhile
+    renderRelCrumbs();
+  }
+  const d = top.data;
+  const summary = Object.entries(top.row).slice(0, 12).map(([k, v]) =>
+    `<span class="rel-kv"><span class="muted">${esc(k)}</span> ${esc(relVal(v).slice(0, 60))}</span>`).join('');
+  const parents = d.groups.filter((g) => g.direction === 'parent');
+  const children = d.groups.filter((g) => g.direction === 'child');
+  let html = `<div class="rel-row">${summary}</div>`;
+  if (!d.groups.length) {
+    html += `<p class="muted">${d.foreignKeyCount ? `No foreign keys point from or to ${esc(d.tableName)}.` : 'This database has no foreign keys defined, so related rows can\'t be detected.'}</p>`;
+  }
+  if (parents.length) html += `<h4>↑ This row points to</h4>` + parents.map((g, i) => relGroup(g, `p${i}`)).join('');
+  if (children.length) html += `<h4>↓ Rows pointing to this row</h4>` + children.map((g, i) => relGroup(g, `c${i}`)).join('');
+  $('relBody').innerHTML = html;
+}
+
+function relGroup(g, gid) {
+  const via = g.direction === 'parent'
+    ? `${g.fkColumns.join(', ')} → ${g.tableName}.${g.refColumns.join(', ')}`
+    : `${g.tableName}.${g.fkColumns.join(', ')} → ${g.refColumns.join(', ')}`;
+  const head = `<header><strong>${esc(g.tableName)}</strong>
+      <span class="muted">${g.direction === 'child' ? `${g.total.toLocaleString()} row(s)` : ''}</span>
+      <span class="muted rel-via" title="Foreign key ${esc(g.fk)}">via ${esc(via)}</span></header>`;
+  let body;
+  if (g.error) body = `<div class="error">${esc(g.error)}</div>`;
+  else if (g.nullKey) body = '<p class="muted rel-note">Not set (the foreign key is empty).</p>';
+  else if (!g.rows.length) {
+    body = g.direction === 'parent'
+      ? `<p class="rel-missing">⚠ Missing: no ${esc(g.tableName)} row with ${esc(g.columns.map((c, i) => `${c} = ${g.values[i]}`).join(', '))} in this database.</p>`
+      : '<p class="muted rel-note">None.</p>';
+  } else {
+    const cols = Object.keys(g.rows[0]);
+    body = `<div class="tbl-wrap rel-tbl"><table class="diff"><thead><tr>${cols.map((c) => `<th>${esc(c)}</th>`).join('')}</tr></thead><tbody>${
+      g.rows.map((row, i) => `<tr data-g="${gid}" data-i="${i}" title="Show rows related to this one">${cols.map((c) => {
+        const h = cellHtml(row[c]);
+        return `<td class="${h.cls === 'num' ? '' : h.cls} ${g.columns.includes(c) ? 'rel-key' : ''}">${h.html}</td>`;
+      }).join('')}</tr>`).join('')}</tbody></table></div>`;
+    if (g.total > g.rows.length) body += `<p class="muted rel-note">Showing the first ${g.rows.length} of ${g.total.toLocaleString()}.</p>`;
+  }
+  return `<section class="rel-group ${g.direction}">${head}${body}</section>`;
+}
+
+function renderRelCrumbs() {
+  $('relCrumbs').innerHTML = rel.stack.map((s, i) => {
+    const name = s.data ? relRowLabel(s.data.tableName, s.data.primaryKey, s.row) : s.table;
+    return i === rel.stack.length - 1
+      ? `<span class="rel-crumb cur">${esc(name)}</span>`
+      : `<button class="rel-crumb" data-crumb="${i}">${esc(name)}</button><span class="muted">›</span>`;
+  }).join('');
+}
+
+$('relCrumbs').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-crumb]');
+  if (!b) return;
+  rel.stack = rel.stack.slice(0, Number(b.dataset.crumb) + 1);
+  renderRelated();
+});
+
+$('relBody').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-g]');
+  if (!tr || window.getSelection().toString()) return;
+  const top = rel.stack[rel.stack.length - 1];
+  const gid = tr.dataset.g;
+  const groups = top.data.groups;
+  const list = gid[0] === 'p' ? groups.filter((g) => g.direction === 'parent') : groups.filter((g) => g.direction === 'child');
+  const g = list[Number(gid.slice(1))];
+  openRelated({ connId: top.connId, table: g.table, row: g.rows[Number(tr.dataset.i)], reset: false });
+});
+
+// highlight the row whose relations are shown
+function markRelActive(el) {
+  document.querySelectorAll('tr.rel-active').forEach((x) => x.classList.remove('rel-active'));
+  if (el) el.classList.add('rel-active');
+}
+
+// ---- Compare: click a row (A or B side) to see its related rows in that connection
+$('cmpDetail').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-rel]');
+  if (!tr || e.target.closest('input, select, button') || window.getSelection().toString()) return;
+  const r = cmp.results.get(cmp.active);
+  if (!r) return;
+  const [sec, i, side] = tr.dataset.rel.split(':');
+  const row = sec === 'changed' ? r.changed[Number(i)][side] : r[sec][Number(i)];
+  const useA = sec === 'onlyA' || side === 'a';
+  markRelActive(tr);
+  openRelated({ connId: $(useA ? 'cmpA' : 'cmpB').value, table: cmp.active, row });
+});
+
+// ---- Import preview: click a before/after row to see its related rows in the target
+$('impList').addEventListener('click', (e) => {
+  const tr = e.target.closest('tr[data-rel]');
+  if (!tr || window.getSelection().toString()) return;
+  const item = imp.relRows[Number(tr.dataset.rel)];
+  if (!item) return;
+  markRelActive(tr);
+  openRelated({ connId: $('impConn').value, table: item.table, row: item.row });
 });
 
 // ------------------------------------------------------------ boot

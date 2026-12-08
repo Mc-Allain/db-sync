@@ -51,6 +51,19 @@ Try it with the bundled demo: `sqlite:sample/demo.db` (recreate with `node sampl
 
 Exported files contain `-- @dbx` marker comments. Keep them: the importer needs them.
 
+## Related rows (foreign keys)
+
+Foreign keys are detected automatically (PostgreSQL, MySQL, SQLite). Pick a row to open the **Related rows** panel:
+
+- **↑ This row points to:** the rows its foreign keys reference, e.g. an order's customer. A referenced row that doesn't exist is flagged **⚠ Missing**, and an empty foreign key shows as "not set".
+- **↓ Rows pointing to this row:** rows in other tables whose foreign keys reference it, e.g. a customer's orders (first 50, with the total).
+- Click any related row to see *its* related rows; the breadcrumbs go back. Composite (multi-column) keys, self-references and cross-schema references are supported.
+
+Where it works:
+- **Browse & export:** selecting a row (toggle "Show related rows when I select a row").
+- **Compare:** clicking a row; A-side rows are looked up in A, B-side rows in B.
+- **Import:** clicking a before/after row; looked up in the target. Handy to see if a parent row exists there.
+
 ## Compare
 
 1. **Compare** tab → choose **A (source)**, e.g. Local, and **B (target)**, e.g. PROD. ⇄ swaps them.

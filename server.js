@@ -40,6 +40,12 @@ function maskUrl(url) {
 
 const adapters = new Map();     // connId -> adapter
 const schemaCache = new Map();  // connId|table -> description
+const fkCache = new Map();      // connId -> [foreign keys]
+
+async function foreignKeys(connId) {
+  if (!fkCache.has(connId)) fkCache.set(connId, await getAdapter(connId).foreignKeys().catch(() => []));
+  return fkCache.get(connId);
+}
 
 function getAdapter(id) {
   if (adapters.has(id)) return adapters.get(id);
@@ -60,6 +66,7 @@ async function describe(connId, table, fresh = false) {
 function dropConn(id) {
   const a = adapters.get(id);
   adapters.delete(id);
+  fkCache.delete(id);
   for (const k of schemaCache.keys()) if (k.startsWith(id + '|')) schemaCache.delete(k);
   if (a) Promise.resolve(a.close()).catch(() => {});
 }
@@ -266,6 +273,38 @@ async function handle(req, res) {
     const connId = m[1];
     if (q.get('refresh')) dropConn(connId);
     return send(res, 200, await getAdapter(connId).listTables());
+  }
+
+  // Rows related to one row through foreign keys, in both directions.
+  if (m && m[2] === 'related' && req.method === 'POST') {
+    const connId = m[1];
+    const { table, row = {} } = await readBody(req);
+    const ad = getAdapter(connId);
+    const fks = await foreignKeys(connId);
+    const val = (v) => (v === null || v === undefined ? null : typeof v === 'object' ? (v.$bin !== undefined ? null : JSON.stringify(v)) : String(v));
+    const label = async (id) => { const d = await describe(connId, id).catch(() => null); return { id, name: d ? (d.schema && d.schema !== 'public' ? `${d.schema}.${d.name}` : d.name) : id, primaryKey: d?.primaryKey || [] }; };
+    const groups = [];
+    const look = async (direction, fk, tableId, cols, values, limit) => {
+      const t = await label(tableId);
+      const g = { direction, fk: fk.name, table: t.id, tableName: t.name, primaryKey: t.primaryKey, columns: cols, values, fkColumns: fk.columns, refColumns: fk.refColumns, fkTable: fk.table, refTable: fk.refTable };
+      if (values.some((v) => v === null)) { g.nullKey = true; g.rows = []; g.total = 0; groups.push(g); return; }
+      try {
+        const r = await ad.findEq(tableId, Object.fromEntries(cols.map((c, i) => [c, values[i]])), limit);
+        g.rows = r.rows.map(toJsonRow);
+        g.total = r.total;
+      } catch (e) { g.error = e.message; g.rows = []; g.total = 0; }
+      groups.push(g);
+    };
+    // this row -> rows it points to (its foreign key values match their keys)
+    for (const fk of fks.filter((x) => x.table === table)) {
+      await look('parent', fk, fk.refTable, fk.refColumns, fk.columns.map((c) => val(row[c])), 20);
+    }
+    // rows that point to this row (their foreign key values match this row's keys)
+    for (const fk of fks.filter((x) => x.refTable === table)) {
+      await look('child', fk, fk.table, fk.columns, fk.refColumns.map((c) => val(row[c])), 50);
+    }
+    const self = await label(table);
+    return send(res, 200, { table, tableName: self.name, primaryKey: self.primaryKey, groups, foreignKeyCount: fks.length });
   }
 
   if (m && m[2] === 'describe') {
