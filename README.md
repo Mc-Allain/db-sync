@@ -24,6 +24,15 @@ Open http://localhost:4747 and add a connection:
 
 Try it with the bundled demo: `sqlite:sample/demo.db` (recreate with `node sample/make-sample-db.js`).
 
+## Export / import connections
+
+**Export / import** (top bar) moves saved connections between computers.
+
+- **Export:** tick connections, then save a `.json` file. Protect it with a file password (8+ characters, AES-256 encrypted). You can also leave the database passwords out of the file, or, after confirming, export in plain text.
+- **Import:** choose the file and enter its password if it has one. Tick the connections to bring in. For names that already exist, choose **Skip**, **Replace mine** or **Add as a copy**.
+  - Imported connections start with **Allow writes off**, unless you tick "Keep Allow writes from the file".
+  - If a connection was exported without its password and replaces one pointing at the same database, the password saved here is kept. Otherwise add it with **Edit**.
+
 ## Browse & export
 
 1. Pick a table. Filter with **Find by primary key** (`1, 2, 15`) or a raw **WHERE** clause. Click headers to sort.

@@ -14,6 +14,7 @@ import { parseFile, runStatements } from './lib/importer.js';
 import { compareTable } from './lib/compare.js';
 import { backup, restore, readHeader, tableCounts, toolStatus } from './lib/backup.js';
 import { pipeline } from 'node:stream/promises';
+import { buildExport, readExport, stripPassword } from './lib/connfile.js';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 const PORT = Number(process.env.PORT) || 4747;
@@ -198,6 +199,67 @@ async function handle(req, res) {
     saveConns(loadConns().filter((c) => c.id !== del[1]));
     dropConn(del[1]);
     return send(res, 200, { ok: true });
+  }
+
+  // ---------------------------------------------------------- export / import connections
+  if (p === '/api/connections/export' && req.method === 'POST') {
+    const { ids = [], password = '', omitPasswords = false } = await readBody(req);
+    const all = loadConns();
+    const picked = all.filter((c) => ids.includes(c.id));
+    if (!picked.length) throw httpError(400, 'Tick at least one connection to export');
+    if (password && String(password).length < 8) throw httpError(400, 'Use a file password of at least 8 characters.');
+    return send(res, 200, buildExport(picked, { password, omitPasswords: !!omitPasswords }));
+  }
+
+  if (p === '/api/connections/import/read' && req.method === 'POST') {
+    const { content = '', password = '' } = await readBody(req);
+    const file = readExport(String(content), password);
+    const existing = loadConns();
+    return send(res, 200, {
+      exported: file.exported,
+      encrypted: file.encrypted,
+      connections: file.connections.map((c, index) => {
+        const same = existing.find((e) => e.name === c.name);
+        return {
+          index, name: c.name, dialect: c.dialect || detectDialect(c.url), url: maskUrl(c.url),
+          allowWrites: !!c.allowWrites, passwordOmitted: !!c.passwordOmitted,
+          conflict: same ? { id: same.id, sameUrl: same.url === c.url } : null,
+        };
+      }),
+    });
+  }
+
+  if (p === '/api/connections/import/apply' && req.method === 'POST') {
+    const { content = '', password = '', items = [], keepWrites = false } = await readBody(req);
+    const file = readExport(String(content), password);
+    const list = loadConns();
+    const names = new Set(list.map((c) => c.name));
+    const freeName = (base) => { let n = `${base} (2)`; for (let i = 3; names.has(n); i++) n = `${base} (${i})`; return n; };
+    const done = { added: [], replaced: [], skipped: [] };
+    for (const it of items) {
+      const c = file.connections[it.index];
+      if (!c) continue;
+      const dialect = c.dialect || detectDialect(c.url);
+      if (!dialect) { done.skipped.push(c.name); continue; }
+      const entry = { name: c.name, url: c.url, dialect, allowWrites: keepWrites ? !!c.allowWrites : false };
+      const same = list.find((e) => e.name === c.name);
+      if (same && it.action === 'replace') {
+        // exported without its password, but it's the same database: keep the password saved here
+        if (c.passwordOmitted && stripPassword(same.url).url === c.url) entry.url = same.url;
+        Object.assign(same, entry);
+        dropConn(same.id);
+        done.replaced.push(c.name);
+      } else if (same && it.action !== 'copy') {
+        done.skipped.push(c.name);
+      } else {
+        if (same) entry.name = freeName(c.name);
+        names.add(entry.name);
+        list.push({ id: crypto.randomUUID().slice(0, 8), ...entry });
+        done.added.push(entry.name);
+      }
+    }
+    saveConns(list);
+    return send(res, 200, done);
   }
 
   if (m && m[2] === 'tables') {
@@ -472,7 +534,7 @@ async function handle(req, res) {
 
 http.createServer((req, res) => {
   handle(req, res).catch((err) => {
-    send(res, err.status || 500, { error: err.message || String(err) });
+    send(res, err.status || 500, { error: err.message || String(err), code: err.code });
   });
 }).listen(PORT, '127.0.0.1', () => {
   console.log(`DB Sync running at http://localhost:${PORT}`);

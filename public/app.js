@@ -1323,6 +1323,174 @@ $('rsRun').addEventListener('click', async () => {
   loadBackups();
 });
 
+// ------------------------------------------------------------ export / import connections
+const cio = { file: null, read: null };
+
+function cioTab(which) {
+  document.querySelectorAll('#cioTabs button').forEach((b) => b.classList.toggle('active', b.dataset.tab === which));
+  $('cioExport').hidden = which !== 'export';
+  $('cioImport').hidden = which !== 'import';
+}
+$('cioTabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (b) cioTab(b.dataset.tab); });
+
+$('connIoBtn').addEventListener('click', () => {
+  $('cioExpList').innerHTML = state.conns.map((c) => `<label class="cio-row"><input type="checkbox" value="${esc(c.id)}">
+      <span class="cio-name">${esc(c.name)}</span><span class="muted">${esc(c.dialect)}${c.allowWrites ? ' · writes on' : ''}</span></label>`).join('')
+    || '<p class="muted">No connections yet.</p>';
+  ['cioPass', 'cioPass2'].forEach((id) => { $(id).value = ''; });
+  $('cioOmit').checked = false;
+  $('cioPlain').checked = false;
+  $('cioExpError').hidden = true;
+  cioImportReset();
+  $('cioFile').value = '';
+  cioTab('export');
+  cioExpUpdate();
+  $('connIoDialog').showModal();
+});
+
+function cioExpUpdate() {
+  const n = $('cioExpList').querySelectorAll('input:checked').length;
+  const pass = $('cioPass').value;
+  const plainNeeded = !pass && !$('cioOmit').checked;
+  $('cioPlainRow').hidden = !plainNeeded;
+  $('cioExpCount').textContent = `${n} selected`;
+  let why = '';
+  if (!n) why = 'Tick at least one connection.';
+  else if (pass && pass.length < 8) why = 'Use a file password of at least 8 characters.';
+  else if (pass && pass !== $('cioPass2').value) why = 'The two passwords don\'t match.';
+  else if (plainNeeded && !$('cioPlain').checked) why = 'Set a file password, leave the database passwords out, or confirm a plain-text export.';
+  $('cioExpHint').textContent = why;
+  $('cioExpBtn').disabled = !!why;
+}
+['cioPass', 'cioPass2'].forEach((id) => $(id).addEventListener('input', cioExpUpdate));
+['cioOmit', 'cioPlain'].forEach((id) => $(id).addEventListener('change', cioExpUpdate));
+$('cioExpList').addEventListener('change', cioExpUpdate);
+$('cioExpAll').addEventListener('click', () => {
+  const boxes = [...$('cioExpList').querySelectorAll('input')];
+  const on = boxes.some((b) => !b.checked);
+  boxes.forEach((b) => { b.checked = on; });
+  cioExpUpdate();
+});
+
+$('cioExpBtn').addEventListener('click', async () => {
+  $('cioExpError').hidden = true;
+  try {
+    const ids = [...$('cioExpList').querySelectorAll('input:checked')].map((i) => i.value);
+    const file = await api('/api/connections/export', { method: 'POST', body: { ids, password: $('cioPass').value, omitPasswords: $('cioOmit').checked } });
+    const d = new Date();
+    const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(file, null, 2)], { type: 'application/json' }));
+    a.download = `db-sync-connections_${stamp}${file.encrypted ? '_encrypted' : ''}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+    toast(`Exported ${ids.length} connection(s)${file.encrypted ? ', encrypted' : ''}`);
+  } catch (err) {
+    $('cioExpError').textContent = err.message;
+    $('cioExpError').hidden = false;
+  }
+});
+
+// ---- import
+function cioImportReset() {
+  cio.file = null;
+  cio.read = null;
+  $('cioImpPassRow').hidden = true;
+  $('cioImpPass').value = '';
+  $('cioImpError').hidden = true;
+  $('cioImpBody').hidden = true;
+  $('cioImpDone').hidden = true;
+}
+
+$('cioFile').addEventListener('change', async () => {
+  cioImportReset();
+  const f = $('cioFile').files[0];
+  if (!f) return;
+  cio.file = await f.text();
+  cioRead();
+});
+$('cioImpUnlock').addEventListener('click', cioRead);
+$('cioImpPass').addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); cioRead(); } });
+
+async function cioRead() {
+  $('cioImpError').hidden = true;
+  try {
+    const res = await fetch('/api/connections/import/read', { method: 'POST', headers: apiHeaders(true), body: JSON.stringify({ content: cio.file, password: $('cioImpPass').value }) });
+    const j = await res.json();
+    if (!res.ok) {
+      if (j.code === 'password_required' || j.code === 'wrong_password') {
+        $('cioImpPassRow').hidden = false;
+        $('cioImpPass').focus();
+        if (j.code === 'wrong_password') throw new Error(j.error);
+        return;
+      }
+      throw new Error(j.error);
+    }
+    cio.read = j;
+    $('cioImpPassRow').hidden = true;
+    cioRenderImport();
+  } catch (err) {
+    $('cioImpError').textContent = err.message;
+    $('cioImpError').hidden = false;
+  }
+}
+
+function cioRenderImport() {
+  const r = cio.read;
+  $('cioImpBody').hidden = false;
+  $('cioImpMeta').textContent = `${r.connections.length} connection(s)${r.encrypted ? ' · was encrypted' : ''}${r.exported ? ` · exported ${new Date(r.exported).toLocaleString()}` : ''}`;
+  $('cioImpList').innerHTML = `<thead><tr><th><input type="checkbox" id="cioImpAll" checked></th><th>Name</th><th>Type</th><th>URL</th><th>Notes</th><th>If the name exists here</th></tr></thead><tbody>${
+    r.connections.map((c) => `<tr>
+      <td><input type="checkbox" data-i="${c.index}" checked></td>
+      <td>${esc(c.name)}</td><td>${esc(c.dialect || '?')}</td>
+      <td class="mono" title="${esc(c.url)}">${esc(c.url)}</td>
+      <td>${[c.passwordOmitted ? 'no password in file' : '', c.allowWrites ? 'writes on in file' : ''].filter(Boolean).map(esc).join(' · ') || '—'}</td>
+      <td>${c.conflict
+        ? `<select data-act="${c.index}">
+            <option value="skip">Skip (keep mine)</option>
+            <option value="replace">Replace mine</option>
+            <option value="copy">Add as a copy</option>
+          </select>${c.conflict.sameUrl ? ' <span class="muted">identical</span>' : ''}`
+        : '<span class="muted">new</span>'}</td>
+    </tr>`).join('')}</tbody>`;
+  cioImpUpdate();
+}
+
+function cioImpUpdate() {
+  const boxes = [...$('cioImpList').querySelectorAll('tbody input[type=checkbox]')];
+  const n = boxes.filter((b) => b.checked).length;
+  $('cioImpBtn').disabled = !n;
+  $('cioImpBtn').textContent = n ? `Import ${n} connection(s)` : 'Import';
+  const all = $('cioImpAll');
+  if (all) all.checked = n === boxes.length;
+}
+$('cioImpList').addEventListener('change', (e) => {
+  if (e.target.id === 'cioImpAll') $('cioImpList').querySelectorAll('tbody input[type=checkbox]').forEach((b) => { b.checked = e.target.checked; });
+  cioImpUpdate();
+});
+
+$('cioImpBtn').addEventListener('click', async () => {
+  const items = [...$('cioImpList').querySelectorAll('tbody input[type=checkbox]:checked')].map((b) => {
+    const sel = $('cioImpList').querySelector(`select[data-act="${b.dataset.i}"]`);
+    return { index: Number(b.dataset.i), action: sel ? sel.value : 'add' };
+  });
+  try {
+    const r = await api('/api/connections/import/apply', { method: 'POST', body: { content: cio.file, password: $('cioImpPass').value, items, keepWrites: $('cioKeepWrites').checked } });
+    const parts = [];
+    if (r.added.length) parts.push(`Added: ${r.added.join(', ')}`);
+    if (r.replaced.length) parts.push(`Replaced: ${r.replaced.join(', ')}`);
+    if (r.skipped.length) parts.push(`Skipped: ${r.skipped.join(', ')}`);
+    const noPass = cio.read.connections.filter((c) => c.passwordOmitted && items.some((i) => i.index === c.index)).length;
+    $('cioImpDone').hidden = false;
+    $('cioImpDone').textContent = `${parts.join('. ')}.${noPass ? ` ${noPass} connection(s) came without a password: use Edit to add it.` : ''}`;
+    $('cioImpBody').hidden = true;
+    await loadConns();
+  } catch (err) {
+    $('cioImpError').textContent = err.message;
+    $('cioImpError').hidden = false;
+  }
+});
+
 // ------------------------------------------------------------ boot
 setView(store.get('view', 'browse'));
 renderQueue();

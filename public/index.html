@@ -20,6 +20,7 @@
       <select id="connSelect" title="Database connection"></select>
       <button id="connEditBtn" class="ghost" title="Edit connection">Edit</button>
       <button id="connAddBtn" class="ghost">+ Connection</button>
+      <button id="connIoBtn" class="ghost" title="Export or import saved connections">Export / import</button>
     </div>
     <button id="queueToggle" class="primary">Export queue <span id="queueCount" class="pill">0</span></button>
   </header>
@@ -320,6 +321,54 @@
       <button type="button" class="ghost" data-close>Cancel</button>
       <button type="button" id="dirUse" class="primary">Use this folder</button>
     </div>
+  </dialog>
+
+  <dialog id="connIoDialog" class="wide">
+    <div class="cio-head">
+      <h3>Connections</h3>
+      <nav class="tabs" id="cioTabs">
+        <button data-tab="export" class="active">Export</button>
+        <button data-tab="import">Import</button>
+      </nav>
+    </div>
+
+    <section id="cioExport" class="cio-sec">
+      <p class="muted">Save selected connections to a file, e.g. to move them to another computer.</p>
+      <div class="row"><strong id="cioExpCount">0 selected</strong><button type="button" id="cioExpAll" class="ghost small">Select all / none</button></div>
+      <div id="cioExpList" class="cio-list"></div>
+      <p class="muted">The file contains database passwords, so protect it with a file password (encrypted with AES-256). You'll need it to import.</p>
+      <div class="tool-row">
+        <label>File password <input type="password" id="cioPass" autocomplete="new-password"></label>
+        <label>Repeat it <input type="password" id="cioPass2" autocomplete="new-password"></label>
+      </div>
+      <label class="inline"><input type="checkbox" id="cioOmit"> Leave database passwords out of the file (you re-enter them after importing)</label>
+      <label class="inline warn-row" id="cioPlainRow"><input type="checkbox" id="cioPlain"> Export without encryption: anyone with the file can read the database passwords</label>
+      <div id="cioExpError" class="error" hidden></div>
+      <div class="dialog-actions"><span id="cioExpHint" class="muted"></span><span class="grow"></span>
+        <button type="button" class="ghost" data-close>Close</button>
+        <button type="button" id="cioExpBtn" class="primary" disabled>Export…</button>
+      </div>
+    </section>
+
+    <section id="cioImport" class="cio-sec" hidden>
+      <p class="muted">Bring in connections from a file exported by DB Sync.</p>
+      <label>Connections file <input type="file" id="cioFile" accept=".json,application/json"></label>
+      <div id="cioImpPassRow" class="row" hidden>
+        <input type="password" id="cioImpPass" placeholder="File password" autocomplete="off">
+        <button type="button" id="cioImpUnlock" class="primary">Unlock</button>
+      </div>
+      <div id="cioImpError" class="error" hidden></div>
+      <div id="cioImpBody" hidden>
+        <p id="cioImpMeta" class="muted"></p>
+        <div class="tbl-wrap cio-imp"><table class="diff" id="cioImpList"></table></div>
+        <label class="inline"><input type="checkbox" id="cioKeepWrites"> Keep “Allow writes” from the file (otherwise imported connections start read-only)</label>
+      </div>
+      <div id="cioImpDone" class="success" hidden></div>
+      <div class="dialog-actions"><span class="grow"></span>
+        <button type="button" class="ghost" data-close>Close</button>
+        <button type="button" id="cioImpBtn" class="primary" disabled>Import</button>
+      </div>
+    </section>
   </dialog>
 
   <div id="toast" class="toast" hidden></div>

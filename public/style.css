@@ -356,3 +356,16 @@ pre.term { min-height: 120px; max-height: 50vh; white-space: pre-wrap; word-brea
 .rs-counts { max-height: 280px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
 #rsBox h3 { margin: 0; }
 .mono { font-family: ui-monospace, Consolas, monospace; }
+
+/* ---------- connections export / import ---------- */
+.cio-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.cio-sec { display: flex; flex-direction: column; gap: 10px; }
+.cio-sec p { margin: 0; }
+.cio-list { display: flex; flex-direction: column; gap: 2px; max-height: 260px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; padding: 6px; }
+.cio-row { display: flex !important; flex-direction: row !important; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 5px; color: var(--text) !important; font-size: 13px !important; cursor: pointer; }
+.cio-row:hover { background: var(--panel-2); }
+.cio-name { flex: 1; }
+.cio-imp { max-height: 320px; overflow: auto; border: 1px solid var(--border); border-radius: 8px; }
+.cio-imp .diff td { font-family: inherit; }
+.cio-imp .diff td.mono { font-family: ui-monospace, Consolas, monospace; max-width: 260px; }
+.warn-row { color: var(--warn-text) !important; }
