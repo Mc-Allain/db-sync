@@ -453,7 +453,7 @@ function addToQueue(op) {
     state.queue.push({ id: Math.random().toString(36).slice(2, 9), ...op });
   }
   saveQueue();
-  if (store.get('view', 'browse') === 'browse') $('queuePanel').hidden = false;
+  if (QUEUE_VIEWS.includes(store.get('view', 'browse'))) $('queuePanel').hidden = false;
 }
 
 function renderQueue() {
@@ -553,14 +553,16 @@ $('sqlDownload').addEventListener('click', () => {
 document.querySelectorAll('dialog [data-close]').forEach((b) => b.addEventListener('click', () => b.closest('dialog').close()));
 
 // ------------------------------------------------------------ tabs
+const QUEUE_VIEWS = ['browse', 'compare']; // tabs that show the Export queue
+
 function setView(view) {
   document.querySelectorAll('#tabs button').forEach((b) => b.classList.toggle('active', b.dataset.view === view));
   document.querySelectorAll('[data-mode]').forEach((el) => {
-    const on = el.dataset.mode === view;
+    const on = el.dataset.mode.split(' ').includes(view);
     if (el.id === 'queuePanel') { if (!on) el.hidden = true; return; } // queue keeps its own open/closed state
     el.hidden = !on;
   });
-  $('queueToggle').hidden = view !== 'browse';
+  $('queueToggle').hidden = !QUEUE_VIEWS.includes(view);
   store.set('view', view);
   if (view === 'backup') loadBackups();
 }
@@ -1093,7 +1095,7 @@ $('cmpDetail').addEventListener('click', (e) => {
     runExport(ops, `${cmp.results.get(cmp.active).name}_sync`);
   } else {
     ops.forEach(addToQueue);
-    toast(`Added ${cmp.sel.size} row(s) to the export queue (Browse & export tab)`);
+    toast(`Added ${cmp.sel.size} row(s) to the export queue`);
   }
 });
 
